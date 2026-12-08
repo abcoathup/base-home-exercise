@@ -18,21 +18,41 @@ const STEP = { reps: 1, weight: 2.5, seconds: 5 };
 
 /* ---------- Data ---------- */
 
-function mkEx(name, type, target, weight = 0) { return { id: uid(), name, type, target, weight }; }
+/* Optional per-exercise fields (all backward compatible with version 1 data):
+   sets (fewer sets than the routine's rounds), perSide, rest (seconds), notes, link. */
+function mkEx(name, type, target, weight = 0, extra = {}) { return { id: uid(), name, type, target, weight, ...extra }; }
 
-function seed() {
-  const t = {
-    id: uid(), name: 'Base home workout', rounds: 3, minutes: 20,
+function sessionA() {
+  return {
+    id: uid(), name: 'Session A', rounds: 3, minutes: 20,
     exercises: [
-      mkEx('Squats', 'reps', 15),
-      mkEx('Push-ups', 'reps', 10),
-      mkEx('Reverse lunges', 'reps', 12),
-      mkEx('Plank', 'time', 45),
-      mkEx('Glute bridges', 'reps', 15),
-      mkEx('Mountain climbers', 'time', 30),
+      mkEx('Walking DB Lunge', 'weight', 8, 2, { perSide: true, rest: 30, notes: 'Holding a DB at your chest and drive the knee.' }),
+      mkEx('SL Calf Raise (DB)', 'weight', 8, 2, { perSide: true, rest: 30, notes: 'Off a step with a DB now.' }),
+      mkEx('SL Glute Bridge', 'reps', 12, 0, { perSide: true, rest: 30, notes: 'Arms in the air.' }),
+      mkEx('Deadbug (legs only)', 'weight', 5, 2, { perSide: true, rest: 30, notes: 'Arms in the air, holding onto the DB.' }),
+      mkEx('DB SL RDL', 'weight', 6, 2, { perSide: true, rest: 30, notes: 'Holding the DB in the opposite arm to leg.' }),
+      mkEx('Cat/Camel', 'reps', 12, 0, { sets: 2, rest: 30 }),
+      mkEx('Push Up', 'reps', 5, 0, { rest: 30, notes: 'Slowly lower yourself to the ground.' }),
     ],
   };
-  return { version: 1, templates: [t], selectedTemplateId: t.id, sessions: [], active: null, settings: { sound: true, units: 'kg', lastExport: null } };
+}
+
+function seed() {
+  const t = sessionA();
+  return { version: 1, templates: [t], selectedTemplateId: t.id, sessions: [], active: null,
+    settings: { sound: true, units: 'kg', lastExport: null }, migrations: ['session-a'] };
+}
+
+/* One-off updates to existing devices. The seed only runs on a fresh device. */
+function migrate(d) {
+  d.migrations = d.migrations || [];
+  if (!d.migrations.includes('session-a')) {
+    const t = sessionA();
+    d.templates.push(t);
+    d.selectedTemplateId = t.id;
+    d.migrations.push('session-a');
+  }
+  return d;
 }
 
 function load() {
@@ -41,7 +61,7 @@ function load() {
     if (d && d.version === 1 && Array.isArray(d.templates)) {
       d.settings = { sound: true, units: 'kg', lastExport: null, ...(d.settings || {}) };
       d.sessions = d.sessions || [];
-      return d;
+      return migrate(d);
     }
   } catch (e) { /* fall through to seed */ }
   return seed();
@@ -57,6 +77,9 @@ save();
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 
 const tplById = (id) => db.templates.find((t) => t.id === id);
+/* How many sets an exercise gets: its own `sets` if fewer than the routine's rounds. */
+const exSets = (ex, rounds) => (ex.sets > 0 ? Math.min(ex.sets, rounds) : rounds);
+const inRound = (ex, round, rounds) => round <= exSets(ex, rounds);
 const selectedTemplate = () => tplById(db.selectedTemplateId) || db.templates[0];
 
 /* ---------- Formatting ---------- */
@@ -73,15 +96,24 @@ const unit = () => db.settings.units;
 
 function fmtSet(set, type) {
   if (!set) return '–';
-  if (type === 'time') return `${set.seconds}s`;
-  if (type === 'weight') return set.weight ? `${set.reps}×${trim(set.weight)}${unit()}` : `${set.reps}`;
-  return `${set.reps}`;
+  const ps = set.perSide ? '/s' : '';
+  if (type === 'time') return `${set.seconds}s${ps}`;
+  if (type === 'weight') return set.weight ? `${set.reps}${ps}×${trim(set.weight)}${unit()}` : `${set.reps}${ps}`;
+  return `${set.reps}${ps}`;
 }
 const trim = (n) => (Math.round(n * 10) / 10).toString();
 function fmtTarget(ex) {
-  if (ex.type === 'time') return `${ex.target}s`;
-  if (ex.type === 'weight') return ex.weight ? `${ex.target} × ${trim(ex.weight)}${unit()}` : `${ex.target} reps`;
-  return `${ex.target} reps`;
+  if (ex.type === 'time') return `${ex.target}s${ex.perSide ? '/side' : ''}`;
+  const reps = ex.perSide ? `${ex.target}/side` : `${ex.target} reps`;
+  if (ex.type === 'weight' && ex.weight) return `${ex.perSide ? reps : ex.target} × ${trim(ex.weight)}${unit()}`;
+  return reps;
+}
+/* "3 sets · 30s rest" style line for the start screen. */
+function fmtPlan(ex, rounds) {
+  const parts = [];
+  if (ex.sets > 0 && ex.sets < rounds) parts.push(`${ex.sets} sets`);
+  if (ex.rest > 0) parts.push(`${ex.rest}s rest`);
+  return parts.join(' · ');
 }
 
 /* A single comparable number for "best set" per exercise type. */
@@ -185,25 +217,30 @@ function logSet(exId) {
   const ex = a.tpl.exercises.find((e) => e.id === exId); if (!ex) return;
   const d = draftFor(ex);
   const set = { exId, name: ex.name, type: ex.type, round: a.round, at: Date.now() };
+  if (ex.perSide) set.perSide = true;
   if (ex.type === 'time') set.seconds = Math.round(num(d.seconds));
   else set.reps = Math.round(num(d.reps));
   if (ex.type === 'weight') set.weight = num(d.weight);
   a.sets.push(set);
   a.hold = null;
   advance(a);
+  a.rest = !a.complete && ex.rest > 0 ? { endsAt: Date.now() + ex.rest * 1000 } : null;
   save(); render();
 }
+
+const roundDone = (a, r) => { const done = doneIn(a, r); return a.tpl.exercises.every((e) => done.has(e.id) || !inRound(e, r, a.tpl.rounds)); };
+const firstIn = (a, r) => Math.max(0, a.tpl.exercises.findIndex((e) => inRound(e, r, a.tpl.rounds)));
 
 function advance(a) {
   const exs = a.tpl.exercises;
   const done = doneIn(a, a.round);
   for (let k = 1; k <= exs.length; k++) {
     const i = (a.current + k) % exs.length;
-    if (!done.has(exs[i].id)) { a.current = i; return; }
+    if (!done.has(exs[i].id) && inRound(exs[i], a.round, a.tpl.rounds)) { a.current = i; return; }
   }
   // Round complete.
   if (a.round < a.tpl.rounds) {
-    a.round += 1; a.current = 0;
+    a.round += 1; a.current = firstIn(a, a.round);
     beep(2, 660);
     toast(`Round ${a.round - 1} done. On to round ${a.round}!`);
   } else {
@@ -215,7 +252,7 @@ function advance(a) {
 function undoLast() {
   const a = db.active; if (!a || !a.sets.length) return;
   const s = a.sets.pop();
-  a.round = s.round; a.complete = false;
+  a.round = s.round; a.complete = false; a.rest = null;
   a.current = Math.max(0, a.tpl.exercises.findIndex((e) => e.id === s.exId));
   a.drafts[s.exId] = { reps: s.reps ?? 0, weight: s.weight ?? 0, seconds: s.seconds ?? 0 };
   save(); render(); toast(`Removed ${s.name} (round ${s.round})`);
@@ -224,7 +261,7 @@ function undoLast() {
 function togglePause() {
   const a = db.active; if (!a) return;
   if (a.pausedAt) { a.pausedMs += Date.now() - a.pausedAt; a.pausedAt = null; keepAwake(true); }
-  else { a.pausedAt = Date.now(); a.hold = null; keepAwake(false); }
+  else { a.pausedAt = Date.now(); a.hold = null; a.rest = null; keepAwake(false); }
   save(); render();
 }
 
@@ -236,13 +273,13 @@ function finishWorkout() {
   }
   if (!a.complete && !confirm('Finish now? Rounds aren’t all done yet.')) return;
   const roundsCompleted = Array.from({ length: a.tpl.rounds }, (_, i) => i + 1)
-    .filter((r) => a.tpl.exercises.every((e) => doneIn(a, r).has(e.id))).length;
+    .filter((r) => roundDone(a, r)).length;
   const session = {
     id: a.id, templateId: a.templateId, name: a.tpl.name,
     startedAt: a.startedAt, endedAt: Date.now(), durationMs: elapsedMs(a),
     plannedMinutes: a.tpl.minutes, roundsPlanned: a.tpl.rounds, roundsCompleted,
     exercises: a.tpl.exercises.map(({ id, name, type }) => ({ id, name, type })),
-    sets: a.sets.map(({ exId, name, type, round, reps, weight, seconds, at }) => ({ exId, name, type, round, reps, weight, seconds, at })),
+    sets: a.sets.map(({ exId, name, type, round, reps, weight, seconds, perSide, at }) => ({ exId, name, type, round, reps, weight, seconds, perSide, at })),
   };
   db.sessions.push(session);
   db.active = null; save(); keepAwake(false);
@@ -261,6 +298,7 @@ function startHold(exId) {
   const secs = Math.max(1, Math.round(num(draftFor(ex).seconds, ex.target)));
   if (a.pausedAt) togglePause();
   a.hold = { exId, endsAt: Date.now() + secs * 1000 };
+  a.rest = null;
   save(); render();
 }
 
@@ -274,6 +312,9 @@ function tick() {
   const remaining = total - el;
   if (!a.timeUpNotified && remaining <= 0 && !a.pausedAt) { a.timeUpNotified = true; save(); beep(3, 520); toast('Time’s up!'); }
   if (a.hold && Date.now() >= a.hold.endsAt) { const id = a.hold.exId; beep(1, 990); logSet(id); return; }
+  if (a.rest && Date.now() >= a.rest.endsAt) { a.rest = null; save(); beep(1, 990); render(); return; }
+  const r = document.getElementById('rest');
+  if (r && a.rest) r.textContent = clock(a.rest.endsAt - Date.now() + 999);
 
   const t = document.getElementById('timer');
   if (t) {
@@ -343,7 +384,7 @@ function viewStart() {
     <section class="card">
       <div class="row"><h2 class="grow">${esc(t.name)}</h2><a class="btn small" href="#edit/${t.id}">Edit</a></div>
       <div class="muted">${t.exercises.length} exercises · ${t.rounds} rounds · ${t.minutes} min</div>
-      <ul class="ex-preview">${t.exercises.map((e) => `<li><span>${esc(e.name)}</span><span class="muted">${esc(fmtTarget(e))}</span></li>`).join('')}</ul>
+      <ul class="ex-preview">${t.exercises.map((e) => { const plan = fmtPlan(e, t.rounds); return `<li><div class="grow"><span>${esc(e.name)}</span>${e.notes || plan ? `<div class="muted small">${esc([plan, e.notes].filter(Boolean).join(' · '))}</div>` : ''}</div><span class="muted">${esc(fmtTarget(e))}</span></li>`; }).join('')}</ul>
       <button class="btn primary big" data-action="start">Start workout</button>
     </section>
     ${last ? `<p class="muted small" style="text-align:center">Last workout: ${fmtDate(last.startedAt)} · ${clock(last.durationMs)} · <a href="#summary/${last.id}">see summary</a></p>` : ''}
@@ -367,9 +408,10 @@ function viewWorkout() {
 
   const cards = exs.map((ex, i) => {
     const isCur = i === a.current && !a.complete;
-    const isDone = done.has(ex.id) || a.complete;
+    const skipped = !inRound(ex, a.round, a.tpl.rounds) && !done.has(ex.id);
+    const isDone = done.has(ex.id) || a.complete || skipped;
     const doneSet = a.sets.filter((s) => s.exId === ex.id && s.round === a.round).pop();
-    const meta = isDone && doneSet ? fmtSet(doneSet, ex.type) : fmtTarget(ex);
+    const meta = doneSet ? fmtSet(doneSet, ex.type) : skipped ? `${exSets(ex, a.tpl.rounds)} sets only` : fmtTarget(ex);
     let body = '';
     if (isCur) {
       const d = draftFor(ex);
@@ -387,7 +429,8 @@ function viewWorkout() {
           </div>
           <div class="ex-actions"><button class="btn primary" data-action="log" data-id="${ex.id}">✓ Done</button></div>`;
       }
-      body = `<div class="ex-body">${body}</div>`;
+      const info = `${ex.notes ? `<p class="ex-notes">${esc(ex.notes)}</p>` : ''}${ex.perSide ? `<p class="muted small">Target ${esc(fmtTarget(ex))}. Log reps per side.</p>` : ''}${ex.link ? `<p><a href="${esc(ex.link)}" target="_blank" rel="noopener">▶ How to do it</a></p>` : ''}`;
+      body = `<div class="ex-body">${info}${body}</div>`;
     }
     return `<li class="ex-card ${isCur ? 'current' : ''} ${isDone ? 'done' : ''}">
       <button class="ex-head" data-action="select" data-index="${i}" ${isCur ? 'aria-current="step"' : ''}>
@@ -400,13 +443,14 @@ function viewWorkout() {
       <div class="timer" id="timer">${clock(a.tpl.minutes * 60000)}</div>
       <div class="timer-sub"><span id="elapsed">0:00 elapsed</span> · ${a.sets.length} sets logged</div>
       <div class="bar"><div id="bar"></div></div>
+      ${a.rest ? `<div class="rest-box"><span>Rest</span><b id="rest">${clock(a.rest.endsAt - Date.now() + 999)}</b><button class="btn small" data-action="skip-rest">Skip</button></div>` : ''}
       <div class="row">
         <button class="btn" data-action="pause">${a.pausedAt ? '▶ Resume' : '❚❚ Pause'}</button>
         <button class="btn ${a.complete ? 'primary' : ''}" data-action="finish">Finish</button>
       </div>
     </section>
     <div class="rounds">${rounds.map((r) => {
-      const complete = exs.every((e) => doneIn(a, r).has(e.id));
+      const complete = roundDone(a, r);
       return `<div class="round-pill ${r === a.round && !a.complete ? 'now' : ''} ${complete ? 'done' : ''}">${complete ? '✓ ' : ''}Round ${r}</div>`;
     }).join('')}</div>
     ${a.complete ? `<div class="banner"><h2>All ${a.tpl.rounds} rounds done 🎉</h2><button class="btn primary big" data-action="finish">Finish &amp; see summary</button></div>` : ''}
@@ -577,6 +621,13 @@ function viewEdit(id) {
             <span class="muted small">${e.type === 'time' ? 'sec' : 'reps'}</span>
             ${e.type === 'weight' ? `<input class="input tgt" type="number" inputmode="decimal" min="0" step="any" aria-label="Starting weight" data-efield="weight" data-i="${i}" value="${trim(e.weight || 0)}"><span class="muted small">${unit()}</span>` : ''}
           </div>
+          <div class="row">
+            <label class="inline"><input type="checkbox" data-efield="perSide" data-i="${i}" ${e.perSide ? 'checked' : ''}> Per side</label>
+            <input class="input tgt" type="number" inputmode="numeric" min="0" aria-label="Sets (blank = every round)" data-efield="sets" data-i="${i}" value="${e.sets || ''}" placeholder="${t.rounds}"><span class="muted small">sets</span>
+            <input class="input tgt" type="number" inputmode="numeric" min="0" aria-label="Rest seconds" data-efield="rest" data-i="${i}" value="${e.rest || ''}" placeholder="0"><span class="muted small">s rest</span>
+          </div>
+          <input class="input" aria-label="Notes" data-efield="notes" data-i="${i}" value="${esc(e.notes || '')}" placeholder="Notes / cues">
+          <input class="input" type="url" aria-label="Video link" data-efield="link" data-i="${i}" value="${esc(e.link || '')}" placeholder="Video link (optional)">
         </div>`).join('')}
       <button class="btn" data-action="eadd">＋ Add exercise</button>
     </section>
@@ -685,6 +736,7 @@ main.addEventListener('click', (ev) => {
     case 'log': unlockAudio(); logSet(id); break;
     case 'hold': startHold(id); break;
     case 'cancel-hold': if (a) { a.hold = null; save(); render(); } break;
+    case 'skip-rest': if (a) { a.rest = null; save(); render(); } break;
     case 'pause': togglePause(); break;
     case 'finish': finishWorkout(); break;
     case 'discard': discardWorkout(); break;
@@ -719,7 +771,7 @@ main.addEventListener('click', (ev) => {
     }
     case 'tsave': {
       editing.name = editing.name.trim() || 'Workout';
-      editing.exercises = editing.exercises.filter((e) => e.name.trim()).map((e) => ({ ...e, name: e.name.trim() }));
+      editing.exercises = editing.exercises.filter((e) => e.name.trim()).map((e) => ({ ...e, name: e.name.trim(), notes: (e.notes || '').trim(), link: /^https?:\/\//i.test((e.link || '').trim()) ? e.link.trim() : '' }));
       if (!editing.exercises.length) { toast('Add at least one exercise.'); return; }
       const i = db.templates.findIndex((t) => t.id === editing.id);
       if (i >= 0) db.templates[i] = editing; else db.templates.push(editing);
@@ -747,7 +799,9 @@ main.addEventListener('input', (ev) => {
     editing[el.dataset.tfield] = el.value;
   } else if (el.dataset.efield && editing) {
     const e = editing.exercises[+el.dataset.i]; const f = el.dataset.efield;
-    e[f] = f === 'target' || f === 'weight' ? Math.max(0, num(el.value)) : el.value;
+    if (f === 'perSide') e[f] = el.checked;
+    else if (f === 'target' || f === 'weight' || f === 'sets' || f === 'rest') e[f] = Math.max(0, num(el.value));
+    else e[f] = el.value;
   }
 });
 main.addEventListener('change', (ev) => {

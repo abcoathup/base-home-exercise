@@ -211,3 +211,12 @@ table.summary thead th { font-size: 13px; color: var(--muted); font-weight: 700;
 }
 #toast.show { opacity: 1; transform: translate(-50%, 0); }
 .empty { text-align: center; padding: 28px 12px; color: var(--muted); }
+
+/* Session notes, per-side info and rest timer */
+.ex-preview li { gap: 12px; align-items: flex-start; }
+.ex-notes { margin: 0 0 10px; font-size: 16px; }
+.ex-body p { margin: 0 0 10px; }
+.rest-box { display: flex; align-items: center; justify-content: center; gap: 12px; margin: 12px 0 0; padding: 10px 14px; background: var(--accent-soft); border-radius: 14px; font-weight: 600; }
+.rest-box b { font-size: 28px; font-variant-numeric: tabular-nums; }
+.inline { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.inline input { width: 22px; height: 22px; accent-color: var(--accent); }
