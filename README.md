@@ -1,6 +1,6 @@
 # Base Home Exercise
 
-A small web app for logging a quick home workout on a phone or iPad: 5–6 exercises, 3 rounds, about 20 minutes.
+A small web app for logging a quick home workout on a phone or iPad. The default routine is Session A: 7 exercises, 3 rounds, 15–20 minutes, with per-side reps, a 30s rest timer and coaching notes.
 
 - Countdown timer with round tracker, big tap targets to log reps, weight or time
 - Built-in hold timer for timed exercises (plank etc.) with a beep and vibration
